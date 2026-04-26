@@ -1,264 +1,525 @@
 # Coldstar
 
-> **⚠️ Proof of Concept — Experimental Software**
->
-> Coldstar is a **proof of concept** and an **experimental version**. It is not production-ready and should not be used to secure real assets. This repository exists for **developers and researchers** in the Coldstar community to understand, evaluate, and improve the Coldstar process. Contributions, feedback, and security reviews are welcome.
+> Experimental software. Coldstar is a proof-of-concept Solana cold-wallet workflow built around a disposable USB drive, an offline signing environment, and a Rust signing core that keeps private keys out of Python memory.
 
-Coldstar is a CLI-first cold wallet system that transforms any standard USB drive into a disposable, RAM-only signing medium. It eliminates long-lived private key exposure by ensuring keys are decrypted only in volatile memory and only for the duration of transaction signing.
+## What Coldstar Is
 
-This repository contains the core implementation, documentation, and tooling required to initialize USB-based cold wallets and perform offline transaction signing.
+Coldstar turns a normal USB drive into an offline Solana signing workspace. The USB is used for:
 
----
+- storing the encrypted wallet container
+- carrying unsigned transactions into the offline environment
+- carrying signed transactions back out
+- optionally booting a minimal offline Alpine-based environment on x86_64 hardware
 
-## Quick Start
+Coldstar is designed around one core constraint: the private key should only exist in volatile memory, only for the time needed to sign, and should be zeroized immediately after use.
 
-### Prerequisites
+## What This Repository Contains
 
-Coldstar requires both **Python 3.8+** and **Rust** to be installed on your system.
+- a Python CLI and TUI for wallet setup, device detection, transaction preparation, and broadcasting
+- a Rust secure signer in `secure_signer/` for encrypted container handling and secure Ed25519 signing
+- USB-flashing and offline image build logic in `src/iso_builder.py`
+- platform-specific installation helpers for Windows, macOS, and Linux
+- implementation docs for first boot, USB handling, and backend architecture
 
-#### Installing Python
+## Current Status
 
-**Windows (PowerShell):**
-```powershell
-# Download and install Python from official website
-winget install Python.Python.3.11
+Coldstar is useful for development, security review, and prototype cold-storage workflows. It is not polished consumer software and it is not a substitute for a mature audited hardware wallet product.
 
-# Or download from: https://www.python.org/downloads/
-# Make sure to check "Add Python to PATH" during installation
-```
+### What Works in This Codebase
 
-**macOS:**
-```bash
-# Using Homebrew
-brew install python@3.11
+- USB detection on Windows, macOS, and Linux
+- wallet generation on USB
+- encrypted wallet storage
+- secure signing through the Rust FFI layer
+- SOL transfer transaction creation and submission
+- offline image creation for a minimal signing environment
+- first-boot integrity checks and backup restoration for wallet files on USB
 
-# Or download from: https://www.python.org/downloads/
-```
+### Important Limitations
 
-**Linux:**
-```bash
-# Ubuntu/Debian
-sudo apt update
-sudo apt install python3 python3-pip
+- no native Solana Seeker integration is implemented in this repo
+- no direct ADB or mobile transport layer is implemented
+- no SPL token management flow is fully documented in the main CLI path
+- this workflow assumes a technically capable operator who can verify device paths and offline handling steps
 
-# Fedora
-sudo dnf install python3 python3-pip
+## High-Level Workflow
 
-# Arch
-sudo pacman -S python python-pip
-```
+Coldstar is easiest to understand as two connected environments.
 
-Verify installation:
-```bash
-python --version
-# or
-python3 --version
-```
+### 1. Online Environment
 
-#### Installing Rust
+The online machine is responsible for:
 
-**All Platforms (Recommended):**
-```bash
-# Install rustup (Rust installer)
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+- checking balances over Solana RPC
+- fetching blockhashes
+- creating unsigned transactions
+- broadcasting signed transactions
 
-# Follow the on-screen instructions
-# After installation, restart your terminal
-```
+### 2. Offline Environment
 
-**Windows (Alternative using winget):**
-```powershell
-winget install Rustlang.Rustup
-```
+The offline machine or booted USB environment is responsible for:
 
-Verify installation:
-```bash
-cargo --version
-rustc --version
-```
+- holding the encrypted wallet container
+- prompting for the wallet passphrase
+- decrypting only inside the Rust secure signer
+- producing a signature and signed transaction
 
-### Installation & Running
+### 3. Transfer Medium
 
-1. **Clone the repository:**
+The USB drive carries:
+
+- `wallet/keypair.json` as the encrypted key container
+- `wallet/pubkey.txt` as the public address
+- unsigned payloads in `inbox/`
+- signed payloads in `outbox/`
+
+## Architecture
+
+At runtime, the system is split into a Python orchestration layer and a Rust signing layer.
+
+### Python Layer
+
+- `main.py`: entrypoint and menu flow
+- `src/usb.py`: USB detection, mounting, unmounting, and first-boot integrity checks
+- `src/iso_builder.py`: builds the offline image and prepares USB structure
+- `src/wallet.py`: wallet generation, encrypted wallet loading, and signer bootstrap
+- `src/transaction.py`: unsigned transaction creation and secure signing orchestration
+- `src/network.py`: Solana JSON-RPC communication over `httpx`
+- `src/tui_app.py` and `tui_wallet.py`: terminal UI layer
+
+### Rust Layer
+
+The Rust crate in `secure_signer/` is the security-critical component.
+
+It is responsible for:
+
+- deriving an encryption key from the passphrase
+- decrypting the wallet container
+- locking sensitive memory where supported with `mlock` or the platform equivalent
+- signing the transaction message with Ed25519
+- zeroizing sensitive buffers on completion
+
+The Python code delegates the sensitive operation through `python_signer_example.py`, which loads the compiled Rust shared library by FFI.
+
+## Security Model
+
+Coldstar aims to minimize private-key exposure rather than eliminate all operational risk.
+
+### Storage
+
+- wallet secrets are stored as encrypted JSON, not plaintext keypairs
+- the public key is stored separately in `wallet/pubkey.txt`
+- backup copies are kept in `.coldstar/backup/` on the same USB for resilience, not for stronger secrecy
+
+### Signing
+
+- the unsigned transaction is assembled in Python
+- the encrypted wallet container is passed to Rust
+- Rust decrypts and signs in its own memory space
+- the private key is not intended to enter Python memory during secure signing
+- buffers are zeroized after use
+
+### First-Boot Integrity Protection
+
+Whenever the USB is mounted, Coldstar checks that critical wallet files exist and are not empty. If the wallet files are missing or corrupted, it attempts restoration from `.coldstar/backup/`.
+
+This is implemented in the USB manager and runs automatically during mount operations.
+
+## Requirements
+
+### Host Requirements
+
+- Python 3.8+
+- Rust toolchain with Cargo
+- around 2 GB free disk space for dependencies and build artifacts
+- one spare USB drive for testing and flashing
+
+### Platform Notes
+
+- Windows: PowerShell scripts are included
+- macOS: USB handling uses `diskutil`
+- Linux: USB handling uses tools such as `lsblk`, `mount`, `umount`, and filesystem utilities
+
+## Installation
+
+### Clone the Repository
+
 ```bash
 git clone https://github.com/devsyrem/coldstar.git
 cd coldstar
 ```
 
-2. **Run the application:**
+### Fast Install
+
+#### macOS and Linux
+
+```bash
+chmod +x install.sh
+./install.sh
+```
+
+#### Windows PowerShell
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+The install scripts are intended to:
+
+- verify Python
+- verify Rust
+- install Python dependencies
+- build the Rust signing components
+- leave the repo ready to run
+
+### Manual Install
+
+#### 1. Install Python
+
+macOS:
+
+```bash
+brew install python@3.11
+```
+
+Linux example:
+
+```bash
+sudo apt update
+sudo apt install python3 python3-pip
+```
+
+Windows example:
+
+```powershell
+winget install Python.Python.3.11
+```
+
+#### 2. Install Rust
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+#### 3. Install Python Dependencies
+
+```bash
+pip install -r local_requirements.txt
+```
+
+#### 4. Build the Rust Signer
+
+```bash
+cd secure_signer
+cargo build --release
+cd ..
+```
+
+If you want the shared library used by FFI, build the signer in the standard release target so `python_signer_example.py` can discover it under `secure_signer/target/release/`.
+
+## Running Coldstar
+
+### CLI Entry Point
+
 ```bash
 python main.py
 ```
 
-The application will automatically:
-- Build the Rust secure signer on first run
-- Set up the necessary environment
-- Launch the interactive CLI
+On startup, Coldstar:
 
-**Note:** The first run will take a few minutes as it compiles the Rust components. Subsequent runs will be much faster.
+- initializes the wallet, USB, network, transaction, and image-builder managers
+- checks Solana RPC connectivity
+- scans for removable USB devices
+- shows one of three states:
+    - no USB detected
+    - USB detected and not yet mounted as a wallet
+    - mounted wallet, which hands off to the TUI flow
 
----
+## Creating a Cold Wallet USB
 
-## Core Idea
+The guided flow exposed by `main.py` is:
 
-Traditional hardware wallets rely on permanent devices that store private keys for their entire lifetime. This creates persistent trust anchors, supply-chain risk, and physical attack surfaces.
+1. Detect the removable USB device.
+2. Confirm destructive flashing.
+3. Build the offline image through `ISOBuilder.build_complete_iso()`.
+4. Flash or prepare the USB with wallet directories.
+5. Generate a Solana keypair on the USB.
+6. Encrypt the wallet container with a user passphrase.
+7. Save the public key for funding and transaction creation.
 
-Coldstar challenges this model by removing permanent trusted hardware entirely.
+### The 7-Step Build and Flash Flow
 
-Instead of trusting devices, Coldstar trusts:
+The builder logic is centered in `src/iso_builder.py`.
 
-* Open-source, auditable software
-* User-controlled operating systems
-* Extremely short-lived key exposure in RAM
+1. Download Alpine minirootfs on Unix-like systems.
+2. Extract the filesystem.
+3. Configure the offline OS and blacklist networking modules.
+4. Prepare the Python environment for first boot.
+5. Create the bootable image payload.
+6. Flash or prepare the USB filesystem.
+7. Generate the wallet directly on the USB.
 
-Private keys are:
+### USB Layout After Setup
 
-* Encrypted at rest on user-supplied USB storage
-* Decrypted only in system memory
-* Explicitly wiped after signing completes
-
-The USB drive is not a signing device. It is encrypted storage only.
-
----
-
-## Key Properties
-
-* RAM-only private key exposure
-* No proprietary hardware
-* Disposable, deniable USB storage
-* CLI-first and automation-native
-* Fully scriptable and headless
-* Open-source and auditable
-* Asset-agnostic by design
-
----
-
-## How It Works
-
-1. A standard USB drive is initialized using the Coldstar CLI
-2. Cryptographic key pairs are generated and encrypted directly onto the USB
-3. When signing is required:
-
-   * Encrypted key material is loaded into memory
-   * Decryption occurs only in RAM
-   * The transaction is signed
-4. Decrypted key material is immediately erased from memory
-5. No plaintext keys persist on disk or hardware
-
-At no point does any powered device permanently store a usable private key.
-
-📖 **See [ARCHITECTURE.md](documentation/ARCHITECTURE.md) for detailed technical architecture and system design.**
-
----
-
-## Encryption & Decryption Flow
-
-### Physical Hardware Path and Data Protection
-
-Coldstar's security model depends on understanding exactly where sensitive data exists in physical hardware and how it's protected at each stage.
-
-#### **1. Key Generation and Encryption (Initial Setup)**
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│ HARDWARE: CPU + System RAM (Volatile)                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Step 1: Random Seed Generation                                │
-│  ┌──────────────────────────────────────────┐                  │
-│  │ CPU's Hardware RNG (/dev/urandom)        │                  │
-│  │ → 32 bytes Ed25519 seed                  │                  │
-│  │ → Generated in CPU registers             │                  │
-│  └──────────────────────────────────────────┘                  │
-│              ↓ (copied to RAM)                                  │
-│  ┌──────────────────────────────────────────┐                  │
-│  │ Rust Secure Buffer (mlock'd RAM)         │                  │
-│  │ • Memory page locked (cannot swap)       │                  │
-│  │ • 32-byte plaintext private key          │ ← PLAINTEXT HERE │
-│  │ • Protected by OS memory isolation       │                  │
-│  └──────────────────────────────────────────┘                  │
-│              ↓                                                  │
-│  Step 2: User Passphrase Entry                                 │
-│  ┌──────────────────────────────────────────┐                  │
-│  │ Keyboard → Terminal → RAM buffer         │                  │
-│  │ Passphrase: "user_secret_password"       │                  │
-│  └──────────────────────────────────────────┘                  │
-│              ↓                                                  │
-│  Step 3: Key Derivation (Argon2id)                             │
-│  ┌──────────────────────────────────────────┐                  │
-│  │ CPU executes Argon2id:                   │                  │
-│  │ • 64 MB memory-hard operation            │                  │
-│  │ • 3 iterations                           │                  │
-│  │ • 32-byte random salt                    │                  │
-│  │ → Produces 32-byte AES-256 key           │                  │
-│  │ → Stored in mlock'd RAM                  │ ← PLAINTEXT HERE │
-│  └──────────────────────────────────────────┘                  │
-│              ↓                                                  │
-│  Step 4: AES-256-GCM Encryption                                │
-│  ┌──────────────────────────────────────────┐                  │
-│  │ CPU encrypts:                            │                  │
-│  │ • Input: 32-byte plaintext key           │                  │
-│  │ • Key: Derived AES key                   │                  │
-│  │ • Nonce: 12-byte random                  │                  │
-│  │ • Output: 48-byte ciphertext + auth tag  │                  │
-│  └──────────────────────────────────────────┘                  │
-│              ↓                                                  │
-│  Step 5: Immediate Zeroization                                 │
-│  ┌──────────────────────────────────────────┐                  │
-│  │ Plaintext key OVERWRITTEN in RAM:        │                  │
-│  │ 0x42...A7 → 0x00000000000000000000       │                  │
-│  │ Derived AES key → 0x000000000000         │                  │
-│  │ Passphrase buffer → 0x000000000000       │                  │
-│  └──────────────────────────────────────────┘                  │
-│              ↓ (only encrypted data remains)                    │
-└─────────────────────────────────────────────────────────────────┘
-              ↓
-┌─────────────────────────────────────────────────────────────────┐
-│ HARDWARE: USB Flash Storage (Non-Volatile)                      │
-├─────────────────────────────────────────────────────────────────┤
-│  JSON File Written to NAND Flash:                              │
-│  {                                                              │
-│    "version": 1,                                               │
-│    "salt": "base64_encoded_32_bytes",                          │
-│    "nonce": "base64_encoded_12_bytes",                         │
-│    "ciphertext": "base64_encoded_48_bytes",  ← ENCRYPTED ONLY  │
-│    "public_key": "base58_encoded_pubkey"                       │
-│  }                                                              │
-│                                                                 │
-│  ⚠️  Private key NEVER stored in plaintext on USB              │
-│  ✓  USB can be read without exposing private key               │
-│  ✓  USB can be physically seized without key compromise        │
-└─────────────────────────────────────────────────────────────────┘
+```text
+USB_ROOT/
+├── wallet/
+│   ├── keypair.json
+│   └── pubkey.txt
+├── inbox/
+├── outbox/
+└── .coldstar/
+        ├── last_boot_id
+        └── backup/
+                ├── keypair.json
+                └── pubkey.txt
 ```
 
-#### **2. Transaction Signing (Decryption and Use)**
+### What `keypair.json` Contains
 
+Depending on the path used, the encrypted wallet container contains fields such as:
+
+- `salt`
+- `nonce`
+- `ciphertext`
+- encryption metadata
+
+The plaintext private key should never be written to disk as part of the intended secure flow.
+
+## Offline Signing Flow
+
+The operational model is:
+
+1. Fund the address from `wallet/pubkey.txt`.
+2. On the online machine, create an unsigned transaction using the public key and recent blockhash.
+3. Move the unsigned payload to the offline Coldstar USB or offline environment.
+4. Unlock the wallet with the passphrase.
+5. Sign through the Rust secure signer.
+6. Move the signed payload back to the online machine.
+7. Broadcast through Solana RPC.
+
+### Backend Call Flow
+
+The key backend path is:
+
+1. `main.py` orchestrates the user action.
+2. `src/transaction.py` creates the unsigned transaction bytes with `solders`.
+3. `TransactionManager.sign_transaction_secure()` serializes the transaction message.
+4. `python_signer_example.py` calls into the Rust shared library.
+5. Rust decrypts the container, signs, zeroizes, and returns only public signing output.
+6. Python reassembles the signed transaction and can submit it through `src/network.py`.
+
+## Using Coldstar With a Solana Seeker Over a Debug Cable
+
+This repository does not contain native Seeker support, ADB commands, or a mobile integration layer. If you want to use a Solana Seeker as the online companion device, treat that workflow as manual and experimental.
+
+### What Is Realistically Supported Today
+
+Coldstar supports file-based transaction transfer. That means the supported primitive is:
+
+- create unsigned payload
+- move file into offline signing environment
+- retrieve signed payload
+- broadcast signed transaction from an online environment
+
+If your Seeker developer workflow exposes storage or file transfer over a debug cable, you can use that cable as a transport mechanism. Coldstar itself does not know or care whether the file arrived by laptop, Android file transfer, ADB, or removable storage sync.
+
+### Practical Seeker Workflow
+
+1. Use Coldstar on a desktop or laptop to create and manage the cold-wallet USB.
+2. Use the Seeker only as the online companion that prepares or submits transactions.
+3. Transfer unsigned transaction data between the Seeker-connected machine and the Coldstar USB using your debug-cable workflow.
+4. Sign offline inside Coldstar.
+5. Return the signed payload to the Seeker-connected machine for submission.
+
+### Important Caveat
+
+Because there is no built-in Seeker transport implementation in this repo, any debug-cable workflow should be documented by you as an operational procedure, not assumed to be an application feature.
+
+## How the Backend Works
+
+### `main.py`
+
+This is the application coordinator. It wires together:
+
+- `WalletManager`
+- `USBManager`
+- `SolanaNetwork`
+- `TransactionManager`
+- `ISOBuilder`
+
+It also decides which menu is shown based on detected devices and whether the current mount contains a wallet.
+
+### `src/usb.py`
+
+This module handles:
+
+- Windows USB enumeration through PowerShell and WMIC fallback
+- macOS USB enumeration through `diskutil`
+- Linux USB enumeration through block-device inspection
+- device path validation
+- mount and unmount operations
+- first-boot integrity checks and automatic restoration of wallet files
+
+### `src/iso_builder.py`
+
+This is the offline-environment builder. It:
+
+- prepares the filesystem tree
+- disables networking on the offline image
+- creates first-boot setup scripts
+- copies signing helpers into the image
+- writes or extracts the payload onto USB
+- generates the wallet on the mounted USB
+
+### `src/wallet.py`
+
+This module is responsible for:
+
+- generating new Solana keypairs
+- encrypting wallets
+- loading encrypted wallet containers
+- initializing the Rust signer as a required dependency
+
+The code currently treats the Rust signer as mandatory for the intended secure path.
+
+### `src/transaction.py`
+
+This module:
+
+- validates sender, recipient, and amount
+- creates transfer instructions with `solders`
+- assembles unsigned transactions
+- calls the Rust signer for secure signing
+- reconstructs a signed transaction for broadcast
+
+### `src/network.py`
+
+This is a thin JSON-RPC client over `httpx`. It handles:
+
+- health checks
+- balance lookups
+- latest blockhash retrieval
+- rent-exemption queries
+- transaction submission
+- signature confirmation
+- airdrop requests for development flows
+
+### `secure_signer/`
+
+This crate is the backend security boundary. It uses Rust to reduce the risk of accidental key exposure in the Python layer.
+
+At a high level, the signer:
+
+- loads the encrypted container
+- derives a key from the passphrase
+- decrypts the secret material
+- stores it in a secure buffer
+- signs the message
+- zeroizes memory and returns the signature output
+
+## macOS USB Notes
+
+Coldstar has explicit macOS support.
+
+- USB detection uses `diskutil list -plist external`
+- mount operations use `diskutil mount`
+- unmount operations use `diskutil unmount`
+- flashing paths use `/dev/rdisk*` for faster writes where appropriate
+
+See `MACOS_QUICKSTART.md` and `MACOS_USB_SUPPORT.md` for platform-specific details.
+
+## Development and Debugging
+
+### Useful Commands
+
+Run the app:
+
+```bash
+python main.py
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│ HARDWARE: USB Flash Storage (Non-Volatile)                      │
-├─────────────────────────────────────────────────────────────────┤
-│  Step 1: Read Encrypted Container from USB                     │
-│  ┌──────────────────────────────────────────┐                  │
-│  │ USB NAND Flash → USB Controller →        │                  │
-│  │ USB Bus → OS Kernel → Python Process     │                  │
-│  │                                           │                  │
-│  │ Encrypted data (48 bytes ciphertext)     │ ← ENCRYPTED ONLY │
-│  │ + Salt (32 bytes)                        │                  │
-│  │ + Nonce (12 bytes)                       │                  │
-│  └──────────────────────────────────────────┘                  │
-└─────────────────────────────────────────────────────────────────┘
-              ↓ (encrypted data copied to RAM)
-┌─────────────────────────────────────────────────────────────────┐
-│ HARDWARE: System RAM - Python Memory Space                      │
-├─────────────────────────────────────────────────────────────────┤
-│  ┌──────────────────────────────────────────┐                  │
-│  │ Python dict object in heap:              │                  │
-│  │ {                                        │                  │
-│  │   "ciphertext": [bytes],  ← ENCRYPTED    │                  │
-│  │   "salt": [bytes],                       │                  │
-│  │   "nonce": [bytes]                       │                  │
-│  │ }                                        │                  │
-│  │                                          │                  │
+
+Run the macOS USB smoke test:
+
+```bash
+python test_macos_usb.py
+```
+
+Build the Rust signer directly:
+
+```bash
+cd secure_signer
+cargo build --release
+```
+
+Run Rust tests:
+
+```bash
+cd secure_signer
+cargo test
+```
+
+### Where to Debug by Concern
+
+- USB detection and mount issues: `src/usb.py`
+- image-build or flash issues: `src/iso_builder.py`
+- wallet encryption or load issues: `src/wallet.py`
+- secure signing issues: `src/transaction.py`, `python_signer_example.py`, and `secure_signer/src/`
+- RPC and broadcast issues: `src/network.py`
+
+## Troubleshooting
+
+### Rust signer not found
+
+Build it:
+
+```bash
+cd secure_signer
+cargo build --release
+```
+
+### macOS USB not detected
+
+- run `diskutil list`
+- verify the device is external
+- retry with a known-good removable drive
+
+### Linux or macOS permission failures during flashing
+
+Use elevated privileges only for the flashing step when required.
+
+### Wallet file appears missing or empty
+
+Mount the USB normally and let the first-boot integrity check run. Coldstar may restore the wallet files from `.coldstar/backup/` automatically.
+
+## Repository Guide
+
+- `main.py`: CLI entrypoint
+- `src/`: Python application code
+- `secure_signer/`: Rust secure signer crate and FFI library
+- `documentation/`: supporting design and implementation docs
+- `output/`: generated images and artifacts
+
+## Additional Documentation
+
+- `documentation/ARCHITECTURE.md`
+- `documentation/INSTALL.md`
+- `documentation/FIRST_BOOT_PROCESS.md`
+- `documentation/INTEGRATION_GUIDE.md`
+- `MACOS_USB_SUPPORT.md`
+- `MACOS_QUICKSTART.md`
+- `STEP7_VISUAL_GUIDE.md`
+
+## Operational Reminder
+
+Coldstar reduces risk when used correctly, but it does not remove the need for disciplined operator behavior. The main failure modes are still procedural:
+
+- flashing the wrong disk
+- leaking the wallet passphrase
+- moving unsigned or signed payloads through an unsafe process
+- misunderstanding what is and is not actually offline
+
+Treat the USB as sensitive, verify addresses before funding, and verify the exact transaction you are signing before broadcasting.
 │  │ ⚠️ NO PLAINTEXT KEY IN PYTHON MEMORY     │                  │
 │  └──────────────────────────────────────────┘                  │
 └─────────────────────────────────────────────────────────────────┘
