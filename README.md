@@ -269,10 +269,10 @@ USB_ROOT/
 ├── inbox/
 ├── outbox/
 └── .coldstar/
-        ├── last_boot_id
-        └── backup/
-                ├── keypair.json
-                └── pubkey.txt
+    ├── last_boot_id
+    └── backup/
+        ├── keypair.json
+        └── pubkey.txt
 ```
 
 ### What `keypair.json` Contains
