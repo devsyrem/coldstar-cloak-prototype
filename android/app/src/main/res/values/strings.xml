@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Coldstar</string>
+    <string name="hero_subtitle">Android bootstrap build generated from the current repository.</string>
+    <string name="status_title">Current status</string>
+    <string name="status_body">This repository does not contain a historical Android application or web client to rebuild into an APK. The checked-in product logic is Python and Rust for offline Solana wallet flows, USB media creation, and secure signing. This APK is a native Android shell added to the repo so there is now a real mobile target that can compile and be iterated on.</string>
+    <string name="next_steps_title">What to port next</string>
+    <string name="next_steps_body">Move the wallet flows from main.py and src/ into Android-friendly services, define device and keystore behavior for mobile signing, and replace this summary screen with real transaction, account, and offline transfer workflows.</string>
+</resources>

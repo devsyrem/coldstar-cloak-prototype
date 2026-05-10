@@ -1,0 +1,24 @@
+{
+  "name": "coldstar-cloak-bridge",
+  "version": "1.0.0",
+  "description": "TypeScript bridge between Coldstar Python CLI and the Cloak privacy SDK",
+  "type": "module",
+  "main": "dist/index.cjs",
+  "scripts": {
+    "build": "tsup src/index.ts --format cjs --out-dir dist --no-splitting",
+    "dev": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@cloak.dev/sdk": "^0.1.0",
+    "@solana/web3.js": "^1.98.0",
+    "libsodium-wrappers": "^0.7.15"
+  },
+  "devDependencies": {
+    "@types/libsodium-wrappers": "^0.7.14",
+    "@types/node": "^22.0.0",
+    "tsup": "^8.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.5.0"
+  }
+}

@@ -1059,5 +1059,264 @@ def main():
     cli.run()
 
 
+# ── Privacy-aware CLI entry point ─────────────────────────────────────────────
+# Handles:  coldstar send [options]
+#           coldstar cloak <subcommand> [options]
+#
+# If invoked without recognised CLI verbs the original TUI is started.
+
+def _parse_cli_args(argv: list) -> "argparse.Namespace | None":
+    """Return a Namespace if *argv* matches our CLI verbs, else None."""
+    import argparse
+
+    if not argv:
+        return None
+
+    # Only intercept known top-level verbs
+    if argv[0] not in ("send", "cloak"):
+        return None
+
+    parser = argparse.ArgumentParser(
+        prog="coldstar",
+        description="Coldstar CLI cold wallet with optional Cloak privacy.",
+    )
+    sub = parser.add_subparsers(dest="verb")
+
+    # ── send ──────────────────────────────────────────────────────────────
+    send_p = sub.add_parser("send", help="Send SOL or SPL tokens")
+    send_p.add_argument("--to", required=True, metavar="PUBKEY", help="Recipient address")
+    send_p.add_argument("--amount", required=True, type=float, metavar="AMOUNT", help="Amount in SOL")
+    send_p.add_argument(
+        "--mint", default="", metavar="MINT",
+        help="Token mint (omit or 'SOL' for native SOL)"
+    )
+    send_p.add_argument(
+        "--privacy", choices=["public", "cloak"], default=None,
+        help="Privacy mode: public (default) or cloak"
+    )
+    send_p.add_argument(
+        "--private", action="store_true",
+        help="Shortcut for --privacy cloak"
+    )
+    send_p.add_argument("--yes", "-y", action="store_true", help="Skip interactive confirmation")
+    send_p.add_argument("--json", action="store_true", dest="json_output", help="Machine-readable JSON output")
+    send_p.add_argument("--wallet-dir", default=None, help="Path to wallet directory (overrides USB)")
+
+    # ── cloak ─────────────────────────────────────────────────────────────
+    cloak_p = sub.add_parser("cloak", help="Cloak shielded pool commands")
+    cloak_sub = cloak_p.add_subparsers(dest="cloak_verb")
+
+    # cloak deposit
+    dep_p = cloak_sub.add_parser("deposit", help="Deposit SOL/SPL into the shielded pool")
+    dep_p.add_argument("--amount", required=True, type=float, help="Amount in SOL")
+    dep_p.add_argument("--mint", default="", help="Token mint (omit for SOL)")
+    dep_p.add_argument("--yes", "-y", action="store_true")
+    dep_p.add_argument("--json", action="store_true", dest="json_output")
+    dep_p.add_argument("--wallet-dir", default=None)
+
+    # cloak withdraw
+    wd_p = cloak_sub.add_parser("withdraw", help="Withdraw from the shielded pool")
+    wd_p.add_argument("--to", required=True, metavar="PUBKEY")
+    wd_p.add_argument("--amount", type=float, default=None, help="Amount in SOL; omit for full withdrawal")
+    wd_p.add_argument("--mint", default="")
+    wd_p.add_argument("--yes", "-y", action="store_true")
+    wd_p.add_argument("--json", action="store_true", dest="json_output")
+    wd_p.add_argument("--wallet-dir", default=None)
+
+    # cloak balance
+    bal_p = cloak_sub.add_parser("balance", help="Show estimated shielded balance")
+    bal_p.add_argument("--json", action="store_true", dest="json_output")
+    bal_p.add_argument("--wallet-dir", default=None)
+
+    # cloak scan
+    scan_p = cloak_sub.add_parser("scan", help="Scan chain notes and update shielded balance")
+    scan_p.add_argument("--json", action="store_true", dest="json_output")
+    scan_p.add_argument("--wallet-dir", default=None)
+
+    # cloak export-viewing-key
+    evk_p = cloak_sub.add_parser("export-viewing-key", help="Export viewing key (nk)")
+    evk_p.add_argument("--json", action="store_true", dest="json_output")
+
+    # cloak import-viewing-key
+    ivk_p = cloak_sub.add_parser("import-viewing-key", help="Import a viewing key (nk)")
+    ivk_p.add_argument("--json", action="store_true", dest="json_output")
+
+    # cloak clear-cache-rescan
+    ccr_p = cloak_sub.add_parser("clear-cache-rescan", help="Delete cache and full rescan")
+    ccr_p.add_argument("--yes", "-y", action="store_true")
+    ccr_p.add_argument("--json", action="store_true", dest="json_output")
+    ccr_p.add_argument("--wallet-dir", default=None)
+
+    try:
+        return parser.parse_args(argv)
+    except SystemExit:
+        # argparse already printed help / error
+        raise
+
+
+def _resolve_wallet_dir(args_wallet_dir) -> "tuple[Path | None, str | None]":
+    """
+    Return (wallet_dir, pubkey) from args or the mounted USB.
+    Returns (None, None) if no wallet is available.
+    """
+    if args_wallet_dir:
+        d = Path(args_wallet_dir)
+        pubkey_file = d / "pubkey.txt"
+        if pubkey_file.exists():
+            return d, pubkey_file.read_text().strip()
+        return d, None
+
+    # Attempt to find USB-mounted wallet
+    usb = USBManager()
+    devices = usb.detect_usb_devices()
+    for device in devices:
+        mount = usb.mount_point or ""
+        if mount:
+            p = Path(mount) / "wallet"
+            pub = p / "pubkey.txt"
+            if pub.exists():
+                return p, pub.read_text().strip()
+
+    # Fall back to ~/.coldstar/wallet if it exists
+    default = Path.home() / ".coldstar" / "wallet"
+    pub = default / "pubkey.txt"
+    if pub.exists():
+        return default, pub.read_text().strip()
+
+    return None, None
+
+
+def cli_main(argv: list) -> int:
+    """Dispatch CLI verbs.  Returns exit code."""
+    from src.privacy.mode import PrivacyMode
+    from src.privacy.cli import (
+        resolve_privacy_mode,
+        cmd_send,
+        cmd_cloak_deposit,
+        cmd_cloak_withdraw,
+        cmd_cloak_balance,
+        cmd_cloak_scan,
+        cmd_cloak_export_viewing_key,
+        cmd_cloak_import_viewing_key,
+        cmd_cloak_clear_cache_rescan,
+    )
+    from src.usb import USBManager
+    from config import LAMPORTS_PER_SOL as _LPS
+
+    args = _parse_cli_args(argv)
+    if args is None:
+        return 127   # not a CLI command
+
+    wallet_dir_arg = getattr(args, "wallet_dir", None)
+    wallet_dir, pubkey = _resolve_wallet_dir(wallet_dir_arg)
+
+    if args.verb == "send":
+        if wallet_dir is None or pubkey is None:
+            print_error("No wallet found. Mount a USB cold wallet or pass --wallet-dir.")
+            return 1
+
+        mode = resolve_privacy_mode(
+            privacy_flag=args.privacy,
+            private_flag=args.private,
+            yes_flag=args.yes,
+        )
+        amount_lamps = int(args.amount * _LPS)
+        return cmd_send(
+            wallet_dir=wallet_dir,
+            from_pubkey=pubkey,
+            to_pubkey=args.to,
+            amount_lamports=amount_lamps,
+            mint=args.mint,
+            privacy_mode=mode,
+            yes=args.yes,
+            json_output=getattr(args, "json_output", False),
+        )
+
+    elif args.verb == "cloak":
+        cv = getattr(args, "cloak_verb", None)
+
+        if cv == "deposit":
+            if wallet_dir is None or pubkey is None:
+                print_error("No wallet found. Mount a USB cold wallet or pass --wallet-dir.")
+                return 1
+            return cmd_cloak_deposit(
+                wallet_dir=wallet_dir,
+                from_pubkey=pubkey,
+                amount_lamports=int(args.amount * _LPS),
+                mint=args.mint,
+                yes=args.yes,
+                json_output=getattr(args, "json_output", False),
+            )
+
+        elif cv == "withdraw":
+            if wallet_dir is None or pubkey is None:
+                print_error("No wallet found.")
+                return 1
+            lamps = int(args.amount * _LPS) if args.amount is not None else None
+            return cmd_cloak_withdraw(
+                wallet_dir=wallet_dir,
+                from_pubkey=pubkey,
+                to_pubkey=args.to,
+                amount_lamports=lamps,
+                mint=args.mint,
+                yes=args.yes,
+                json_output=getattr(args, "json_output", False),
+            )
+
+        elif cv == "balance":
+            if pubkey is None:
+                print_error("No wallet found.")
+                return 1
+            return cmd_cloak_balance(
+                from_pubkey=pubkey,
+                json_output=getattr(args, "json_output", False),
+            )
+
+        elif cv == "scan":
+            if pubkey is None:
+                print_error("No wallet found.")
+                return 1
+            return cmd_cloak_scan(
+                from_pubkey=pubkey,
+                json_output=getattr(args, "json_output", False),
+            )
+
+        elif cv == "export-viewing-key":
+            return cmd_cloak_export_viewing_key(
+                json_output=getattr(args, "json_output", False),
+            )
+
+        elif cv == "import-viewing-key":
+            return cmd_cloak_import_viewing_key(
+                json_output=getattr(args, "json_output", False),
+            )
+
+        elif cv == "clear-cache-rescan":
+            if pubkey is None:
+                print_error("No wallet found.")
+                return 1
+            return cmd_cloak_clear_cache_rescan(
+                from_pubkey=pubkey,
+                yes=args.yes,
+                json_output=getattr(args, "json_output", False),
+            )
+
+        else:
+            print_error("Unknown cloak subcommand. Run 'coldstar cloak --help'.")
+            return 1
+
+    return 127
+
+
 if __name__ == "__main__":
-    main()
+    # If CLI verbs are present, dispatch them; otherwise start the TUI.
+    import argparse
+    args_after_script = sys.argv[1:]
+    if args_after_script and args_after_script[0] in ("send", "cloak"):
+        try:
+            exit_code = cli_main(args_after_script)
+        except SystemExit as exc:
+            sys.exit(exc.code)
+        sys.exit(exit_code)
+    else:
+        main()

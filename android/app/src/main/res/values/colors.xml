@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="coldstar_background">#08121F</color>
+    <color name="coldstar_panel">#112235</color>
+    <color name="coldstar_panel_alt">#18304A</color>
+    <color name="coldstar_text">#F4F7FB</color>
+    <color name="coldstar_muted">#A7B8CA</color>
+</resources>

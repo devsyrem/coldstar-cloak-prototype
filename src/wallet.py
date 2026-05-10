@@ -360,6 +360,39 @@ class WalletManager:
             print_error(f"Failed to convert container: {e}")
             return None
     
+    def load_pynacl_container(self, path: str = None) -> Optional[dict]:
+        """Load wallet container in PyNaCl (argon2i_xsalsa20poly1305) format.
+
+        Used by the Cloak bridge which only understands PyNaCl format.
+        If the wallet has already been converted to Rust format on disk,
+        this falls back to the .pynacl.backup file created during conversion.
+        """
+        load_path = Path(path) if path else self.keypair_path
+        if load_path is None or not load_path.exists():
+            return None
+
+        try:
+            with open(load_path, 'r') as f:
+                data = json.load(f)
+
+            # Already PyNaCl format – return as-is
+            if data.get('algo') == 'argon2i_xsalsa20poly1305':
+                return data
+
+            # Rust format (no algo field): look for the PyNaCl backup
+            if 'ciphertext' in data and 'nonce' in data and 'salt' in data and not data.get('algo'):
+                backup_path = load_path.with_suffix('.pynacl.backup')
+                if backup_path.exists():
+                    with open(backup_path, 'r') as f:
+                        backup_data = json.load(f)
+                    if backup_data.get('algo') == 'argon2i_xsalsa20poly1305':
+                        return backup_data
+
+            return None
+        except Exception as e:
+            print_error(f"Failed to load PyNaCl container: {e}")
+            return None
+
     def load_encrypted_container(self, path: str = None, password: str = None) -> Optional[dict]:
         """Load encrypted container for use with Rust signer (no key in Python memory)"""
         load_path = Path(path) if path else self.keypair_path

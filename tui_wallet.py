@@ -4,6 +4,7 @@ Coldstar TUI Wallet - Live version with real wallet integration
 """
 
 import sys
+import json
 from pathlib import Path
 
 # Add src to path
@@ -29,12 +30,34 @@ from src.token_fetcher import TokenFetcher
 from src.token_logos import TokenLogoManager
 from config import SOLANA_RPC_URL
 
+def _parse_cloak_error(err_str: str) -> str:
+    """Extract the most meaningful message from a Cloak SDK error JSON string."""
+    try:
+        obj = json.loads(err_str)
+        if isinstance(obj, dict):
+            category = obj.get("category", "")
+            message = obj.get("message", "")
+            original = obj.get("originalError", "")
+            # The SDK wraps unknown errors — use the original error instead
+            if category == "unknown" or message == "An unexpected error occurred.":
+                if original and original != err_str:
+                    # Strip stack trace, keep first meaningful line
+                    first_line = original.split("\n")[0].strip()
+                    return first_line[:300] if first_line else message
+            title = obj.get("title", "Error")
+            return f"{title}: {message}" if message else title
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        pass
+    return err_str.split("\n")[0][:300]
+
+
 class LiveStatusBar(Static):
     """Top status bar with live wallet info"""
 
     wallet_name = reactive("No USB")
     mode = reactive("OFFLINE")
     network_status = reactive("Disconnected")
+    privacy_mode = reactive("public")
 
     def render(self) -> Text:
         text = Text()
@@ -55,6 +78,11 @@ class LiveStatusBar(Static):
         else:
             text.append("● ", style="#ef4444")
             text.append(self.network_status, style="#ef4444")
+        text.append("  ", style="")
+        if self.privacy_mode == "cloak":
+            text.append("🔒 PRIVATE", style="bold magenta")
+        else:
+            text.append("🌐 PUBLIC", style="dim #7dd3fc")
         return text
 
 class LiveInfoBar(Static):
@@ -644,11 +672,18 @@ class LiveSendPanel(Static):
     """Send panel with live wallet connection"""
 
     current_balance = reactive(0.0)
+    privacy_mode = reactive("public")  # "public" or "cloak"
     _confirming = False  # True when showing password confirm step
 
     def compose(self) -> ComposeResult:
         yield Static(" SEND TOKENS", classes="panel-header")
-        yield Container(
+        yield ScrollableContainer(
+            # Privacy mode toggle row — always visible
+            Horizontal(
+                Static("Privacy:", id="privacy-label"),
+                Button("🌐 Public", id="btn-privacy-toggle", classes="privacy-public"),
+                id="privacy-row"
+            ),
             # Review box at the top so it's always visible
             Static("Fill in address and amount below", id="review-box"),
             Static("", id="fee-info"),
@@ -691,12 +726,32 @@ class LiveSendPanel(Static):
     def watch_current_balance(self, balance: float) -> None:
         self.update_balance_info()
 
+    def watch_privacy_mode(self, mode: str) -> None:
+        """Update toggle button label and colour when mode changes"""
+        try:
+            btn = self.query_one("#btn-privacy-toggle", Button)
+            is_testnet = "devnet" in SOLANA_RPC_URL or "testnet" in SOLANA_RPC_URL
+            if mode == "cloak":
+                btn.label = "🔒 Cloak (Private)" if not is_testnet else "🔒 Cloak (mainnet only)"
+                btn.remove_class("privacy-public")
+                btn.add_class("privacy-cloak")
+            else:
+                btn.label = "🌐 Public"
+                btn.remove_class("privacy-cloak")
+                btn.add_class("privacy-public")
+        except Exception:
+            pass
+        # Notify the app so the status bar can update
+        self.post_message(self.PrivacyModeChanged(mode))
+
     def update_balance_info(self) -> None:
         balance_info = self.query_one("#balance-info", Static)
         balance_info.update(f"Available: {self.current_balance:.9f} SOL")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "btn-25":
+        if event.button.id == "btn-privacy-toggle":
+            self.privacy_mode = "cloak" if self.privacy_mode == "public" else "public"
+        elif event.button.id == "btn-25":
             self.set_amount(self.current_balance * 0.25)
         elif event.button.id == "btn-50":
             self.set_amount(self.current_balance * 0.50)
@@ -709,7 +764,7 @@ class LiveSendPanel(Static):
         elif event.button.id == "btn-cancel":
             self.clear_form()
         elif event.button.id == "btn-confirm":
-            self.post_message(self.SendRequested())
+            self.post_message(self.SendRequested(self.privacy_mode))
         elif event.button.id == "btn-back":
             self._hide_confirm_step()
 
@@ -742,15 +797,20 @@ class LiveSendPanel(Static):
 
         # Show the confirmation section
         to_short = f"{to[:6]}...{to[-6:]}" if len(to) > 12 else to
+        privacy_label = "🔒 Cloak (Private)" if self.privacy_mode == "cloak" else "🌐 Public"
+        privacy_color = "bold magenta" if self.privacy_mode == "cloak" else "bold cyan"
         summary = self.query_one("#confirm-summary", Static)
         summary.update(
             f"[bold yellow]Confirm Transaction[/bold yellow]\n"
             f"[dim]──────────────────────[/dim]\n"
             f"Send  [bold cyan]{amount:.6f} SOL[/bold cyan]\n"
             f"To    [cyan]{to_short}[/cyan]\n"
-            f"Fee   [dim]{fee:.6f} SOL[/dim]"
+            f"Fee   [dim]{fee:.6f} SOL[/dim]\n"
+            f"Mode  [{privacy_color}]{privacy_label}[/{privacy_color}]"
         )
         self.query_one("#confirm-container").display = True
+        container = self.query_one("#send-container", ScrollableContainer)
+        container.scroll_end(animate=False)
         self.query_one("#wallet-password", Input).focus()
         self._confirming = True
 
@@ -758,6 +818,8 @@ class LiveSendPanel(Static):
         """Go back to the input form"""
         self.query_one("#confirm-container").display = False
         self.query_one("#wallet-password", Input).value = ""
+        container = self.query_one("#send-container", ScrollableContainer)
+        container.scroll_home(animate=False)
         self._confirming = False
 
     def set_amount(self, amount: float) -> None:
@@ -797,7 +859,15 @@ class LiveSendPanel(Static):
 
     class SendRequested(Message):
         """User confirmed send - app handles signing + broadcast"""
-        pass
+        def __init__(self, privacy_mode: str = "public"):
+            super().__init__()
+            self.privacy_mode = privacy_mode
+
+    class PrivacyModeChanged(Message):
+        """Privacy mode was toggled by the user"""
+        def __init__(self, mode: str):
+            super().__init__()
+            self.mode = mode
 
 class LiveBottomBar(Static):
     """Bottom shortcuts bar"""
@@ -810,6 +880,8 @@ class LiveBottomBar(Static):
         text.append(" Select  ", style="#64748b")
         text.append("r", style="bold #4ade80")
         text.append(" Refresh  ", style="#64748b")
+        text.append("p", style="bold #d8b4fe")
+        text.append(" Privacy  ", style="#64748b")
         text.append("c", style="bold #a78bfa")
         text.append(" Copy address  ", style="#64748b")
         text.append("x", style="bold #22c55e")
@@ -983,6 +1055,7 @@ class ColdstarLiveWallet(App):
         height: 1fr;
         padding: 0;
         align: left top;
+        overflow-y: auto;
     }
 
     #review-box, #fee-info, #balance-info {
@@ -1062,6 +1135,45 @@ class ColdstarLiveWallet(App):
     #send-buttons {
         margin: 0;
     }
+
+    /* Privacy toggle row */
+    #privacy-row {
+        height: 3;
+        margin-bottom: 0;
+        align: left middle;
+    }
+
+    #privacy-label {
+        width: auto;
+        color: #7dd3fc;
+        text-style: bold;
+        padding: 0 1 0 0;
+    }
+
+    .privacy-public {
+        background: #111827;
+        border: solid #1e3a5f;
+        color: #7dd3fc;
+    }
+
+    .privacy-public:hover {
+        background: #1e3a5f;
+        border: solid #38bdf8;
+        color: #ffffff;
+    }
+
+    .privacy-cloak {
+        background: #2d0a4e;
+        border: solid #9333ea;
+        color: #d8b4fe;
+        text-style: bold;
+    }
+
+    .privacy-cloak:hover {
+        background: #3b0764;
+        border: solid #c026d3;
+        color: #ffffff;
+    }
     """
 
     BINDINGS = [
@@ -1071,6 +1183,7 @@ class ColdstarLiveWallet(App):
         Binding("c", "copy_address", "Copy Address"),
         Binding("x", "copy_tx_link", "Copy Tx Link"),
         Binding("u", "unmount", "Unmount Wallet"),
+        Binding("p", "toggle_privacy", "Toggle Privacy"),
     ]
 
     def __init__(self):
@@ -1398,6 +1511,10 @@ class ColdstarLiveWallet(App):
         except Exception:
             pass
 
+    def on_live_send_panel_privacy_mode_changed(self, message: LiveSendPanel.PrivacyModeChanged) -> None:
+        """Keep the status bar privacy indicator in sync with the send panel toggle"""
+        self.query_one(LiveStatusBar).privacy_mode = message.mode
+
     def on_live_send_panel_send_requested(self, message: LiveSendPanel.SendRequested) -> None:
         """Handle confirmed send - validate then broadcast"""
         send_panel = self.query_one(LiveSendPanel)
@@ -1410,33 +1527,52 @@ class ColdstarLiveWallet(App):
             send_panel.query_one("#confirm-summary", Static).update(
                 "[red]Enter your wallet password above[/red]"
             )
+            self.notify("Please enter your wallet password", severity="warning", title="Password Required")
             return
         if not self.wallet_manager.validate_address(to_addr):
+            send_panel._hide_confirm_step()
             review.update("[red]Error: Invalid recipient address[/red]")
+            self.notify("Invalid recipient address", severity="error", title="Send Failed")
             return
         try:
             amount = float(amount_str)
         except ValueError:
+            send_panel._hide_confirm_step()
             review.update("[red]Error: Invalid amount[/red]")
+            self.notify("Invalid amount", severity="error", title="Send Failed")
             return
         fee = 0.000005
         if amount + fee > self.current_balance:
+            send_panel._hide_confirm_step()
             review.update("[red]Error: Insufficient balance (amount + fee)[/red]")
+            self.notify("Insufficient balance", severity="error", title="Send Failed")
             return
         if not self.usb_manager.mount_point:
+            send_panel._hide_confirm_step()
             review.update("[red]Error: No wallet mounted[/red]")
+            self.notify("No wallet mounted", severity="error", title="Send Failed")
             return
         if not self.current_public_key:
+            send_panel._hide_confirm_step()
             review.update("[red]Error: No wallet public key found[/red]")
+            self.notify("No wallet public key found", severity="error", title="Send Failed")
             return
 
         # Hide confirm section, show status in review box
         send_panel._hide_confirm_step()
         review.update("[yellow]Sending...[/yellow]")
-        self.run_worker(
-            lambda: self._do_send(to_addr, amount, password, review),
-            thread=True
-        )
+
+        privacy = message.privacy_mode
+        if privacy == "cloak":
+            self.run_worker(
+                lambda: self._do_send_cloak(to_addr, amount, password, review),
+                thread=True
+            )
+        else:
+            self.run_worker(
+                lambda: self._do_send(to_addr, amount, password, review),
+                thread=True
+            )
 
     def _do_send(self, to_addr: str, amount: float, password: str, review: Static) -> None:
         """Background worker: create, sign, and broadcast a SOL transfer"""
@@ -1497,15 +1633,227 @@ class ColdstarLiveWallet(App):
                     review.update,
                     f"[green]Sent! Sig: {sig_short}[/green]"
                 )
+                self.call_from_thread(
+                    self.notify, f"Sent! {sig_short}",
+                    title="Transaction Sent"
+                )
                 # Refresh balances after a short delay
                 import time
                 time.sleep(2)
                 self.call_from_thread(self.refresh_data)
             else:
                 self.call_from_thread(review.update, "[red]Transaction rejected by network[/red]")
+                self.call_from_thread(
+                    self.notify, "Transaction rejected by the Solana network",
+                    severity="error", title="Send Failed"
+                )
 
         except Exception as e:
             self.call_from_thread(review.update, f"[red]Error: {str(e)[:60]}[/red]")
+            self.call_from_thread(
+                self.notify, str(e)[:120],
+                severity="error", title="Send Error"
+            )
+
+    def _do_send_cloak(self, to_addr: str, amount: float, password: str, review: Static) -> None:
+        """Background worker: route a private send through the Cloak shielded pool.
+
+        Full automated flow:
+        1. Load wallet container.
+        2. If no spendable shielded UTXOs → auto-deposit the required amount.
+        3. Scan chain to confirm the deposit UTXO is registered.
+        4. Execute the shield-to-shield transfer (ZK proof).
+        """
+        import time
+
+        # Cloak is a mainnet-only protocol — devnet/testnet have no deployed program
+        if "devnet" in SOLANA_RPC_URL or "testnet" in SOLANA_RPC_URL:
+            self.call_from_thread(
+                self.notify,
+                "Cloak privacy is mainnet-only. Sending publicly on devnet instead.",
+                severity="warning",
+                title="Cloak: devnet not supported",
+                timeout=8,
+            )
+            self._do_send(to_addr, amount, password, review)
+            return
+
+        try:
+            keypair_path = Path(self.usb_manager.mount_point) / "wallet" / "keypair.json"
+
+            self.call_from_thread(review.update, "[magenta]Loading wallet for Cloak...[/magenta]")
+            # The Cloak bridge only understands the PyNaCl (argon2i_xsalsa20poly1305) format.
+            # load_pynacl_container returns the original format (or reads the .pynacl.backup
+            # if the wallet was already converted to Rust format on a previous load).
+            encrypted_container = self.wallet_manager.load_pynacl_container(
+                str(keypair_path)
+            )
+            if not encrypted_container:
+                self.call_from_thread(review.update, "[red]Wrong password or wallet not found[/red]")
+                self.call_from_thread(
+                    self.notify, "Could not load wallet in PyNaCl format for Cloak bridge. "
+                    "Try re-importing your wallet.",
+                    severity="error", title="Send Failed"
+                )
+                return
+
+            amount_lamports = int(amount * 1_000_000_000)
+
+            from src.privacy.cloak_provider import CloakPrivacyProvider
+            from src.privacy.config import CloakConfig
+            cloak_cfg = CloakConfig()
+            provider = CloakPrivacyProvider(cloak_cfg, cache_password=password)
+
+            # ── Step 1: auto-deposit if no spendable shielded balance ──────
+            spendable = provider._cache.get_spendable_utxos()
+            nk_hex = provider._cache.get_nk_hex()
+
+            if not spendable or not nk_hex:
+                # Cloak protocol fee: 0.005 SOL fixed + 0.3% variable + 2× on-chain fees
+                protocol_fee = 5_000_000 + int(amount_lamports * 0.003) + 10_000
+                deposit_lamports = amount_lamports + protocol_fee
+
+                # Check we have enough public balance to cover the deposit
+                deposit_sol = deposit_lamports / 1_000_000_000
+                if deposit_sol > self.current_balance:
+                    self.call_from_thread(
+                        review.update,
+                        f"[red]Insufficient balance for Cloak deposit "
+                        f"(need ~{deposit_sol:.6f} SOL)[/red]"
+                    )
+                    self.call_from_thread(
+                        self.notify,
+                        f"Need ~{deposit_sol:.6f} SOL to cover deposit + fees",
+                        severity="error", title="Cloak Deposit Failed"
+                    )
+                    return
+
+                self.call_from_thread(
+                    review.update,
+                    "[magenta]Step 1/3 — Depositing into shielded pool…[/magenta]"
+                )
+                self.call_from_thread(
+                    self.notify,
+                    f"Auto-depositing {deposit_sol:.6f} SOL into Cloak shielded pool…",
+                    title="Cloak: Depositing"
+                )
+
+                deposit_result = provider.deposit(
+                    from_pubkey=self.current_public_key,
+                    amount_lamports=deposit_lamports,
+                    mint="SOL",
+                    encrypted_container=encrypted_container,
+                    password=password,
+                )
+
+                if not deposit_result.success:
+                    raw_err = deposit_result.error or "Unknown error"
+                    err = _parse_cloak_error(raw_err)
+                    self.call_from_thread(review.update, f"[red]Deposit failed: {err[:120]}[/red]")
+                    # Unknown relay errors are transient — fall back to public send
+                    try:
+                        err_obj = json.loads(raw_err)
+                        is_unknown = isinstance(err_obj, dict) and err_obj.get("category") == "unknown"
+                    except (json.JSONDecodeError, TypeError):
+                        is_unknown = False
+                    if is_unknown:
+                        self.call_from_thread(
+                            self.notify,
+                            f"Cloak relay unavailable ({err[:80]}). Sending publicly instead.",
+                            severity="warning", title="Cloak: falling back", timeout=10
+                        )
+                        self._do_send(to_addr, amount, password, review)
+                    else:
+                        self.call_from_thread(
+                            self.notify, f"Deposit failed: {err[:200]}",
+                            severity="error", title="Cloak Deposit Failed"
+                        )
+                    return
+
+                dep_sig = deposit_result.signature or ""
+                dep_sig_short = f"{dep_sig[:8]}…{dep_sig[-8:]}" if len(dep_sig) > 16 else dep_sig
+                self.call_from_thread(
+                    self.notify,
+                    f"Deposit confirmed ({dep_sig_short}). Scanning chain…",
+                    title="Cloak: Deposit OK"
+                )
+
+                # ── Step 2: scan so the UTXO is confirmed in the cache ────
+                self.call_from_thread(
+                    review.update,
+                    "[magenta]Step 2/3 — Scanning chain for shielded UTXOs…[/magenta]"
+                )
+                # Brief pause to let the deposit land on-chain
+                time.sleep(3)
+                provider.scan(self.current_public_key)
+
+                # Verify UTXOs are now available
+                spendable = provider._cache.get_spendable_utxos()
+                if not spendable:
+                    # Bridge stored UTXOs directly during deposit — use them even
+                    # if scan hasn't surfaced them yet (deposit reply already persisted them)
+                    self.call_from_thread(
+                        self.notify,
+                        "Scan found no UTXOs yet — proceeding with deposit note directly.",
+                        title="Cloak: Using deposit note"
+                    )
+
+            # ── Step 3: shield-to-shield transfer ─────────────────────────
+            self.call_from_thread(
+                review.update,
+                "[magenta]Step 3/3 — Building ZK proof (may take up to 60s)…[/magenta]"
+            )
+            result = provider.sign_and_submit_send(
+                from_pubkey=self.current_public_key,
+                to_pubkey=to_addr,
+                amount_lamports=amount_lamports,
+                mint="SOL",
+                encrypted_container=encrypted_container,
+                password=password,
+            )
+
+            if result.success:
+                sig = result.signature or ""
+                sig_short = f"{sig[:8]}...{sig[-8:]}" if len(sig) > 16 else sig
+                self.call_from_thread(
+                    review.update,
+                    f"[magenta]🔒 Private send complete![/magenta]\n[dim]{sig_short}[/dim]"
+                )
+                self.call_from_thread(
+                    self.notify, f"🔒 Sent privately! {sig_short}",
+                    title="Cloak Send Complete"
+                )
+                time.sleep(2)
+                self.call_from_thread(self.refresh_data)
+            else:
+                raw_err = result.error or "Unknown error"
+                err = _parse_cloak_error(raw_err)
+                self.call_from_thread(review.update, f"[red]Cloak error: {err[:120]}[/red]")
+                # Unknown relay errors — fall back to public send
+                try:
+                    err_obj = json.loads(raw_err)
+                    is_unknown = isinstance(err_obj, dict) and err_obj.get("category") == "unknown"
+                except (json.JSONDecodeError, TypeError):
+                    is_unknown = False
+                if is_unknown:
+                    self.call_from_thread(
+                        self.notify,
+                        f"Cloak relay error ({err[:80]}). Sending publicly instead.",
+                        severity="warning", title="Cloak: falling back", timeout=10
+                    )
+                    self._do_send(to_addr, amount, password, review)
+                else:
+                    self.call_from_thread(
+                        self.notify, err[:200],
+                        severity="error", title="Cloak Send Failed"
+                    )
+        except Exception as e:
+            err = _parse_cloak_error(str(e))
+            self.call_from_thread(review.update, f"[red]Cloak error: {err[:120]}[/red]")
+            self.call_from_thread(
+                self.notify, err[:200],
+                severity="error", title="Cloak Send Error"
+            )
 
     def action_quit(self) -> None:
         """Quit the application (confirm unmount)"""
@@ -1517,6 +1865,11 @@ class ColdstarLiveWallet(App):
     def action_refresh(self) -> None:
         """Manual refresh"""
         self.refresh_data()
+
+    def action_toggle_privacy(self) -> None:
+        """Toggle privacy mode between public and cloak"""
+        send_panel = self.query_one(LiveSendPanel)
+        send_panel.privacy_mode = "cloak" if send_panel.privacy_mode == "public" else "public"
 
     def action_copy_address(self) -> None:
         """Copy public key to clipboard"""

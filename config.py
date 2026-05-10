@@ -4,9 +4,20 @@ Solana Cold Wallet USB Tool - Configuration
 B - Love U 3000
 """
 
-SOLANA_RPC_URL = "https://api.mainnet.solana.com"
+SOLANA_RPC_URL = "https://api.mainnet-beta.solana.com"
 
 LAMPORTS_PER_SOL = 1_000_000_000
+
+# ── Cloak Privacy Layer ──────────────────────────────────────────────────────
+# Mainnet program ID (zh1eLd6rSphLejbFfJEneUwzHRfMKxgzrgkfwA6qRkW)
+CLOAK_PROGRAM_ID = "zh1eLd6rSphLejbFfJEneUwzHRfMKxgzrgkfwA6qRkW"
+CLOAK_RELAY_URL = "https://api.cloak.ag"
+CLOAK_CIRCUITS_URL = ""          # empty → SDK default
+CLOAK_NETWORK = "mainnet"         # "mainnet" | "devnet"
+CLOAK_ENABLED = True
+CLOAK_DEFAULT_PRIVACY_MODE = "cloak"   # "public" | "cloak"
+CLOAK_REQUIRE_VIEWING_KEY_REGISTRATION = False
+CLOAK_LOCAL_CACHE_PATH = "~/.coldstar/cloak_cache.enc"
 
 WALLET_DIR = "/wallet"
 INBOX_DIR = "/inbox"
